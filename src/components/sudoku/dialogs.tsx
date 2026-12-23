@@ -11,6 +11,7 @@ import { HELPER_SWITCHES, helperOn, switchValue, type HelperSwitch } from "@/lib
 import type { Preferences } from "@/lib/prefs";
 import { parseSignInProof } from "@/lib/remote";
 import { DIFFICULTIES, type Difficulty } from "@/lib/sudoku";
+import { BUILD_VERSION } from "@/lib/version";
 import { PrefSelect, type PrefOption } from "./pref-select";
 import { PhotoInput } from "./photo-import";
 import { ThemePicker } from "./theme-picker";
@@ -101,6 +102,9 @@ export function PrefsDialog({
       <Button type="button" variant="outline" className="mt-4 h-11 w-full" onClick={onClose}>
         Done
       </Button>
+      {BUILD_VERSION ? (
+        <p className="mt-3 text-center text-xs tabular-nums text-muted-foreground">{BUILD_VERSION}</p>
+      ) : null}
     </DeskDialog>
   );
 }
