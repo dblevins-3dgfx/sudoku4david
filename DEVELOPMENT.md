@@ -31,7 +31,7 @@ What a newcomer can't learn from the other files. Read these first: [README.md](
 - Browser checks were done with Playwright's Chromium at phone sizes (iPhone 15, iPhone SE) and desktop. It is not Safari, so iOS fonts and shadows may differ slightly.
 - If `api.mtsudoku.com` is unreachable (for example from a sandbox), the app falls back to its own generator after the 8 s timeout in `src/lib/mtsudoku.ts`, and says "Mt. Sudoku didn't answer, so this puzzle was dealt here."
 - Sync can be checked with `curl` against the Supabase REST API using the public key in `src/lib/remote-config.ts`. Sign-in can't: the email link must be opened by David on his own devices. Don't trigger sign-in emails while testing (see the rate limit below).
-- Photo reader fixtures: `src/lib/fixtures/sample-puzzle.pgm.gz` (straight scan) and `sample-puzzle-photo.pgm.gz` (tilted, shaded). The printed sample has six solutions, so the app correctly refuses it. To rebuild the digit templates, see the header of `scripts/digit-templates/render_fonts.py`.
+- Photo reader fixtures: `src/lib/fixtures/sample-puzzle.pgm.gz` (straight scan), `sample-puzzle-photo.pgm.gz` (tilted, shaded), and `sample-tv-photo.pgm.gz` (TV screen whose border meets the bezel and sidebar). The printed sample has six solutions, so the app correctly refuses it. To rebuild the digit templates, see the header of `scripts/digit-templates/render_fonts.py`.
 
 ## Gotchas
 

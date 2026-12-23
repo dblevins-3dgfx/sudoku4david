@@ -8,6 +8,7 @@ import {
   cellGlyph,
   classifyGlyph,
   findGrid,
+  fitHomography,
   fitSize,
   homography,
   normalizeGlyph,
@@ -20,6 +21,10 @@ import {
 
 // The sample David photographed, as 81 characters in reading order (0 = empty).
 const SAMPLE = "970000021052000470008207600000356000000198000001402900025000360430000087100000002";
+
+// A puzzle photographed on a TV screen whose bottom border meets the dark bezel
+// and whose right border meets a sidebar, merging the grid with its surroundings.
+const TV_SAMPLE = "070300009000000004000050602010009000800040005000700030504080000200000000700006090";
 
 // The fixtures are grayscale PGM files (a tiny header, then one byte per
 // pixel), gzipped. Node can read both without extra packages; a JPEG would
@@ -56,7 +61,25 @@ describe("Setting up a puzzle from a photo: reading the grid", () => {
     assert.ok(tr.y > tl.y && br.x < tr.x && bl.x < tl.x);
   });
 
-  it("finds no grid in a blank page or a single box", () => {
+  it("reads a grid on a TV screen whose outer border merges with the bezel and sidebar", () => {
+    const reading = readPuzzlePhoto(loadFixture("sample-tv-photo"));
+    assert.ok(reading);
+    assert.equal(digits(reading), TV_SAMPLE);
+    assert.ok(reading.cells.flat().every((cell) => cell.sure));
+  });
+
+  it("still reads a tilted grid when a dark frame touches its outer edges", () => {
+    const base = loadFixture("sample-puzzle-photo");
+    const framed: GrayImage = { width: base.width, height: base.height, data: new Uint8Array(base.data) };
+    // Dark bars flush with the right and bottom of the tilted grid fuse it into one blob.
+    for (let y = 568; y < framed.height; y++) for (let x = 0; x < framed.width; x++) framed.data[y * framed.width + x] = 15;
+    for (let y = 0; y < framed.height; y++) for (let x = 568; x < framed.width; x++) framed.data[y * framed.width + x] = 15;
+    const reading = readPuzzlePhoto(framed);
+    assert.ok(reading);
+    assert.equal(digits(reading), SAMPLE);
+  });
+
+  it("finds no grid in a blank page, a single box, or an 8 by 8 board", () => {
     const blank: GrayImage = { width: 200, height: 200, data: new Uint8Array(200 * 200).fill(240) };
     assert.equal(readPuzzlePhoto(blank), null);
 
@@ -68,6 +91,19 @@ describe("Setting up a puzzle from a photo: reading the grid", () => {
       }
     }
     assert.equal(findGrid({ width: 200, height: 200, data: box }), null);
+
+    // An 8 by 8 grid must not pass as a 9 by 9 Sudoku grid.
+    const board = new Uint8Array(400 * 400).fill(240);
+    for (let i = 0; i <= 8; i++) {
+      const pos = 40 + i * 40;
+      for (let p = 40; p <= 360; p++) {
+        for (let t = -1; t <= 1; t++) {
+          board[(pos + t) * 400 + p] = 20;
+          board[p * 400 + (pos + t)] = 20;
+        }
+      }
+    }
+    assert.equal(findGrid({ width: 400, height: 400, data: board }), null);
   });
 });
 
@@ -112,6 +148,15 @@ describe("Setting up a puzzle from a photo: the steps", () => {
     assert.ok(h);
     from.forEach((p, i) => {
       const q = applyHomography(h, p);
+      assert.ok(Math.abs(q.x - to[i]!.x) < 1e-6 && Math.abs(q.y - to[i]!.y) < 1e-6);
+    });
+    // Least-squares fit recovers the same transform from an overdetermined lattice.
+    const lattice = [0, 50, 100].flatMap((y) => [0, 50, 100].map((x) => ({ x, y })));
+    const mapped = lattice.map((p) => applyHomography(h, p));
+    const fitted = fitHomography(lattice, mapped);
+    assert.ok(fitted);
+    from.forEach((p, i) => {
+      const q = applyHomography(fitted, p);
       assert.ok(Math.abs(q.x - to[i]!.x) < 1e-6 && Math.abs(q.y - to[i]!.y) < 1e-6);
     });
   });
