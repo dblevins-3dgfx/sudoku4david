@@ -41,6 +41,7 @@ import { sourceLabel, type GameState } from "@/lib/game";
 import { clockPenalty, errorsText, phaseText, winDetail } from "@/lib/labels";
 import { puzzleKey } from "@/lib/records";
 import { formatTime, type Digit } from "@/lib/sudoku";
+import { APP_VERSION, BUILD_VERSION } from "@/lib/version";
 import { Board, BoardSkeleton } from "./board";
 import { PendingDialog, PrefsDialog } from "./dialogs";
 import { HighScoresDialog } from "./high-scores";
@@ -101,7 +102,18 @@ export function GameHeader({ desk, busy }: { desk: Desk; busy: boolean }) {
         <p className="text-[0.65rem] font-medium tracking-[0.22em] text-muted-foreground uppercase">
           David&apos;s own private
         </p>
-        <h1 className="font-heading text-2xl leading-none tracking-tight min-[720px]:text-4xl">Sudoku</h1>
+        <div className="flex items-baseline gap-1.5">
+          <h1 className="font-heading text-2xl leading-none tracking-tight min-[720px]:text-4xl">Sudoku</h1>
+          {APP_VERSION ? (
+            <span
+              className="text-[0.65rem] tabular-nums text-muted-foreground"
+              title={BUILD_VERSION}
+              aria-label={`Version ${APP_VERSION}`}
+            >
+              {APP_VERSION}
+            </span>
+          ) : null}
+        </div>
         <p className="desk-lede mt-1 hidden truncate text-sm text-muted-foreground min-[720px]:block">
           Fill each row, column, and 3×3 box with 1–9. Nothing repeats.
         </p>

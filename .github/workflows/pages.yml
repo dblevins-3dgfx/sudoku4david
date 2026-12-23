@@ -58,6 +58,12 @@ jobs:
         env:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}
 
+      - name: Record version in job summary
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          SHA=${GITHUB_SHA:0:7}
+          echo "Built version: \`v${VER} (${SHA})\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

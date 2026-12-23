@@ -1,5 +1,9 @@
 ## What changed
 
+## Version
+
+- `v` (bumped in `package.json`, or "unchanged" for docs/CI-only PRs)
+
 ## Spec
 
 - [ ] `SPEC.md` is updated in this PR for every change the player can see or that changes what is stored.

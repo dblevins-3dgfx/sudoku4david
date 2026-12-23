@@ -8,10 +8,10 @@ What a newcomer can't learn from the other files. Read these first: [README.md](
 - Usual flow: log a GitHub issue for the change (assigned to David), then one PR that says `Closes #N`. Big features are split into numbered parts, one PR each (high scores #33–#35, sync #36–#37).
 - **One open PR at a time.** David chose this over parallel branches (2026-10-12) and repeated it (2026-10-23). Open the next PR only after the last one merges, and start it from fresh `main`.
 - Branch names come from the tool that made them: `claude/project-thread-<id>` for Claude sessions, `cursor/<topic>` for the early Cursor PRs (#1, #2). There is no other convention.
-- Fill in the PR template's Spec and Tests sections every time. A PR that changes nothing a player sees says so under Spec.
+- Fill in the PR template's Version, Spec, and Tests sections every time. Bump `version` in `package.json` (and the root entry in `package-lock.json`) on every PR that changes the app, and list the new `vX.Y.Z` in the PR description so it is easy to check after merging. A PR that changes nothing a player sees says so under Spec.
 - If David asks a question in a PR review, answer it on the PR and, when it reveals a non-obvious idiom, add a code comment too (as on #58).
 - Write comments, PR text and explanations for a veteran C/C++ programmer who is new to the web: explain browser, React, Next.js and TypeScript idioms, skip programming basics. C/C++ analogies are welcome (`// like a scoped #pragma` in `eslint.config.mjs`).
-- There are no releases or tags. Every merge to `main` deploys the live site.
+- There are no releases or tags. Every merge to `main` deploys the live site, and the `build` job prints the built `vX.Y.Z (sha)` in its GitHub Actions summary.
 
 ## Checks
 
