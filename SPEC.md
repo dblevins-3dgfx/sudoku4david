@@ -208,7 +208,7 @@ Reading the photo:
 
 - The photo is scaled down so its longer side is at most 1000 pixels, and turned upright as the camera recorded it.
 - Ink is found by comparing each pixel with its neighbourhood, so uneven light and tinted cells do not count as ink.
-- The grid is the large blob of ink whose inner lines fall where a 9 by 9 grid's lines should: at least 80% of the places checked along the eight inner lines in each direction. It may be tilted or seen in perspective. With no such blob, the player sees “Couldn't find a Sudoku grid in that photo. Try again with the whole grid in view, as straight on as you can.” A file that is not a picture gives “Couldn't open that file as a picture.”
+- The grid is the large blob of ink whose inner lines fall where a 9 by 9 grid's lines should: at least 80% of the places checked along the eight inner lines in each direction. It may be tilted or seen in perspective. When the grid's outer border touches a screen bezel or dark frame and merges with it into one blob, the reader falls back to locating the lattice of bright cell interiors and checking its lines the same way. With no such grid, the player sees “Couldn't find a Sudoku grid in that photo. Try again with the whole grid in view, as straight on as you can.” A file that is not a picture gives “Couldn't open that file as a picture.”
 - A cell holds a digit when, away from its edges, there is a blob of ink near its middle at least a third of the cell tall. Specks and stray bits of grid line are ignored.
 - Each digit is compared with the digits 1 to 9 in common printed fonts, and the closest is taken. When a different digit fits nearly as well (the runner-up's distance is within 25% of the best), the cell is marked as hard to read.
 

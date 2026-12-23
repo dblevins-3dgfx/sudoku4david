@@ -10,7 +10,9 @@
 //      uneven light and tinted cells don't matter.
 //   2. Find the grid: the large connected blob of ink whose interior lines
 //      fall where a 9 by 9 grid's should. Its four outermost points are the
-//      grid's corners.
+//      grid's corners. When the grid's outer border touches a screen bezel or
+//      dark frame and merges with it, fall back to finding the lattice of
+//      bright cell interiors and fitting a homography to their centres.
 //   3. Undo the camera's tilt with a perspective transform (a homography)
 //      that maps those corners onto a square, giving a straight-on view.
 //   4. In each cell, take the largest ink blob that sits in the middle of the
@@ -223,6 +225,30 @@ export function homography(from: readonly Point[], to: readonly Point[]): number
   return solveLinear(a, b);
 }
 
+/**
+ * Fits a 3 by 3 homography to four or more point pairs via least squares
+ * (normal equations A^T A h = A^T b, solved by the same 8x8 linear solver).
+ */
+export function fitHomography(from: readonly Point[], to: readonly Point[]): number[] | null {
+  if (from.length < 4 || from.length !== to.length) return null;
+  const ata = Array.from({ length: 8 }, () => new Array<number>(8).fill(0));
+  const atb = new Array<number>(8).fill(0);
+  const addRow = (row: number[], rhs: number) => {
+    for (let r = 0; r < 8; r++) {
+      atb[r]! += row[r]! * rhs;
+      for (let c = r; c < 8; c++) ata[r]![c]! += row[r]! * row[c]!;
+    }
+  };
+  for (let i = 0; i < from.length; i++) {
+    const { x, y } = from[i]!;
+    const { x: u, y: v } = to[i]!;
+    addRow([x, y, 1, 0, 0, 0, -u * x, -u * y], u);
+    addRow([0, 0, 0, x, y, 1, -v * x, -v * y], v);
+  }
+  for (let r = 0; r < 8; r++) for (let c = 0; c < r; c++) ata[r]![c] = ata[c]![r]!;
+  return solveLinear(ata, atb);
+}
+
 export function applyHomography(h: readonly number[], p: Point): Point {
   const w = h[6]! * p.x + h[7]! * p.y + 1;
   return { x: (h[0]! * p.x + h[1]! * p.y + h[2]!) / w, y: (h[3]! * p.x + h[4]! * p.y + h[5]!) / w };
@@ -297,13 +323,13 @@ export function gridLineScore(mask: Mask): number {
 /** Below this share of inner lines found, a blob isn't taken for the grid. */
 const MIN_GRID_SCORE = 0.8;
 
-/**
- * Finds the Sudoku grid in a photo and returns its corners, or null. The
- * candidates are the largest blobs of ink; the first whose straightened view
- * has inked lines where a 9 by 9 grid's are is the grid.
- */
-export function findGrid(image: GrayImage, mask?: Mask): [Point, Point, Point, Point] | null {
-  const ink = mask ?? threshold(image, Math.max(8, Math.round(Math.min(image.width, image.height) / 30)));
+/** Threshold window radius used when locating the grid in `image`. */
+function gridThresholdRadius(image: GrayImage): number {
+  return Math.max(8, Math.round(Math.min(image.width, image.height) / 30));
+}
+
+/** Finds the grid by checking the largest 8-connected ink blobs. */
+function findGridByBlob(image: GrayImage, ink: Mask): [Point, Point, Point, Point] | null {
   const minSide = Math.min(image.width, image.height) * 0.25;
   const candidates = findBlobs(ink)
     .filter((b) => b.maxX - b.minX >= minSide && b.maxY - b.minY >= minSide)
@@ -317,6 +343,341 @@ export function findGrid(image: GrayImage, mask?: Mask): [Point, Point, Point, P
     if (score >= MIN_GRID_SCORE && (!best || score > best.score)) best = { corners, score };
   }
   return best?.corners ?? null;
+}
+
+type CellRegion = { cx: number; cy: number; w: number; h: number };
+
+const ORTHO_DX = [-1, 1, 0, 0];
+const ORTHO_DY = [0, 0, -1, 1];
+
+/**
+ * Flood-fills one 4-connected bright (non-ink) region and returns its centre
+ * and box if it looks like a single Sudoku cell. 4-connectivity is the dual of
+ * the 8-connected ink lines, so thin 1-pixel diagonal lines don't leak across.
+ */
+function floodWhiteCell(
+  ink: Mask,
+  seen: Uint8Array,
+  start: number,
+  limits: { min: number; max: number },
+): CellRegion | null {
+  const { width, height, data } = ink;
+  let minX = start % width;
+  let maxX = minX;
+  let minY = (start - minX) / width;
+  let maxY = minY;
+  let count = 0;
+  const stack = [start];
+  seen[start] = 1;
+  while (stack.length) {
+    const p = stack.pop()!;
+    count++;
+    const px = p % width;
+    const py = (p - px) / width;
+    minX = Math.min(minX, px);
+    maxX = Math.max(maxX, px);
+    minY = Math.min(minY, py);
+    maxY = Math.max(maxY, py);
+    for (let k = 0; k < 4; k++) {
+      const nx = px + ORTHO_DX[k]!;
+      const ny = py + ORTHO_DY[k]!;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const q = ny * width + nx;
+      if (!data[q] && !seen[q]) {
+        seen[q] = 1;
+        stack.push(q);
+      }
+    }
+  }
+  return toCellRegion(minX, minY, maxX, maxY, count, width, height, limits);
+}
+
+/** Filters a bright region's bounds to cell-like, roughly square interiors. */
+function toCellRegion(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  count: number,
+  width: number,
+  height: number,
+  limits: { min: number; max: number },
+): CellRegion | null {
+  if (minX === 0 || minY === 0 || maxX === width - 1 || maxY === height - 1) return null;
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  if (w < limits.min || h < limits.min || w > limits.max || h > limits.max) return null;
+  if (Math.max(w / h, h / w) > 1.8 || count < w * h * 0.45) return null;
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w, h };
+}
+
+/** Finds all bright regions in `ink` that look like individual Sudoku cells. */
+function findWhiteCells(ink: Mask): CellRegion[] {
+  const { width, height, data } = ink;
+  const limits = {
+    min: Math.max(8, Math.round(Math.min(width, height) * 0.02)),
+    max: Math.round(Math.max(width, height) * 0.14),
+  };
+  const seen = new Uint8Array(data.length);
+  const cells: CellRegion[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const start = y * width + x;
+      if (data[start] || seen[start]) continue;
+      const cell = floodWhiteCell(ink, seen, start, limits);
+      if (cell) cells.push(cell);
+    }
+  }
+  return cells;
+}
+
+function similarCellSize(a: CellRegion, b: CellRegion): boolean {
+  return Math.max(a.w, b.w) <= Math.min(a.w, b.w) * 1.4 && Math.max(a.h, b.h) <= Math.min(a.h, b.h) * 1.4;
+}
+
+/** Distance from each cell to its closest size-compatible neighbour (the local grid pitch). */
+function nearestCellDistances(cells: readonly CellRegion[]): Float64Array {
+  const nearest = new Float64Array(cells.length).fill(Infinity);
+  for (let i = 0; i < cells.length; i++) {
+    const a = cells[i]!;
+    for (let j = i + 1; j < cells.length; j++) {
+      const b = cells[j]!;
+      if (!similarCellSize(a, b)) continue;
+      const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+      const step = (a.w + a.h + b.w + b.h) / 4;
+      if (d < step * 0.7 || d > step * 1.45) continue;
+      nearest[i] = Math.min(nearest[i]!, d);
+      nearest[j] = Math.min(nearest[j]!, d);
+    }
+  }
+  return nearest;
+}
+
+/**
+ * Connects orthogonally adjacent cells into a graph. Using each cell's nearest
+ * neighbour distance keeps diagonal neighbours (~sqrt(2) away) out even when
+ * the grid is tilted and axis-aligned bounding boxes are wider than the pitch.
+ */
+function buildCellGraph(cells: readonly CellRegion[]): number[][] {
+  const nearest = nearestCellDistances(cells);
+  const adj: number[][] = Array.from({ length: cells.length }, () => []);
+  for (let i = 0; i < cells.length; i++) {
+    const a = cells[i]!;
+    for (let j = i + 1; j < cells.length; j++) {
+      const b = cells[j]!;
+      if (!similarCellSize(a, b)) continue;
+      const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+      if (d <= Math.min(nearest[i]!, nearest[j]!) * 1.25) {
+        adj[i]!.push(j);
+        adj[j]!.push(i);
+      }
+    }
+  }
+  return adj;
+}
+
+/** Connected components of `adj` with at least `minSize` cells, largest first. */
+function cellComponents(adj: readonly number[][], minSize: number): number[][] {
+  const visited = new Uint8Array(adj.length);
+  const components: number[][] = [];
+  for (let i = 0; i < adj.length; i++) {
+    if (visited[i]) continue;
+    const comp: number[] = [];
+    const stack = [i];
+    visited[i] = 1;
+    while (stack.length) {
+      const u = stack.pop()!;
+      comp.push(u);
+      for (const v of adj[u]!) {
+        if (!visited[v]) {
+          visited[v] = 1;
+          stack.push(v);
+        }
+      }
+    }
+    if (comp.length >= minSize) components.push(comp);
+  }
+  return components.sort((a, b) => b.length - a.length);
+}
+
+/** Average unit vectors pointing right (u) and down (v) along a cell cluster. */
+function gridAxes(
+  cells: readonly CellRegion[],
+  comp: readonly number[],
+  adj: readonly number[][],
+): { ux: number; uy: number; vx: number; vy: number } {
+  let ux = 0;
+  let uy = 0;
+  let vx = 0;
+  let vy = 0;
+  for (const i of comp) {
+    const a = cells[i]!;
+    for (const j of adj[i]!) {
+      if (j <= i) continue;
+      const dx = cells[j]!.cx - a.cx;
+      const dy = cells[j]!.cy - a.cy;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const sign = dx >= 0 ? 1 : -1;
+        ux += sign * dx;
+        uy += sign * dy;
+      } else {
+        const sign = dy >= 0 ? 1 : -1;
+        vx += sign * dx;
+        vy += sign * dy;
+      }
+    }
+  }
+  const uLen = Math.hypot(ux, uy) || 1;
+  const vLen = Math.hypot(vx, vy) || 1;
+  return { ux: ux / uLen, uy: uy / uLen, vx: vx / vLen, vy: vy / vLen };
+}
+
+/** Walks a cell component by BFS to assign 0-based (r, c) grid coordinates. */
+function indexCells(
+  cells: readonly CellRegion[],
+  comp: readonly number[],
+  adj: readonly number[][],
+): { coords: Map<number, { r: number; c: number }>; spanR: number; spanC: number } {
+  const { ux, uy, vx, vy } = gridAxes(cells, comp, adj);
+  const raw = new Map<number, { r: number; c: number }>();
+  const queue = [comp[0]!];
+  raw.set(comp[0]!, { r: 0, c: 0 });
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head]!;
+    const a = cells[i]!;
+    const { r, c } = raw.get(i)!;
+    for (const j of adj[i]!) {
+      if (raw.has(j)) continue;
+      const dx = cells[j]!.cx - a.cx;
+      const dy = cells[j]!.cy - a.cy;
+      const du = dx * ux + dy * uy;
+      const dv = dx * vx + dy * vy;
+      raw.set(j, Math.abs(du) >= Math.abs(dv) ? { r, c: c + (du >= 0 ? 1 : -1) } : { r: r + (dv >= 0 ? 1 : -1), c });
+      queue.push(j);
+    }
+  }
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minC = Infinity;
+  let maxC = -Infinity;
+  for (const { r, c } of raw.values()) {
+    minR = Math.min(minR, r);
+    maxR = Math.max(maxR, r);
+    minC = Math.min(minC, c);
+    maxC = Math.max(maxC, c);
+  }
+  const coords = new Map<number, { r: number; c: number }>();
+  for (const [idx, { r, c }] of raw) coords.set(idx, { r: r - minR, c: c - minC });
+  return { coords, spanR: maxR - minR + 1, spanC: maxC - minC + 1 };
+}
+
+/**
+ * Lowest inked share among the four outer edges of a straightened grid (0 to 1).
+ * Keeps an 8 by 8 grid extrapolated by one row or column from passing as 9 by 9.
+ */
+function minEdgeScore(mask: Mask): number {
+  const size = mask.width;
+  const cell = size / 9;
+  const near = Math.max(2, Math.round(cell * 0.12));
+  let top = 0;
+  let bottom = 0;
+  let left = 0;
+  let right = 0;
+  for (let j = 0; j < 9; j++) {
+    const along = Math.round((j + 0.5) * cell);
+    let t = false;
+    let b = false;
+    let l = false;
+    let r = false;
+    for (let d = 0; d <= near; d++) {
+      if (mask.data[d * size + along]) t = true;
+      if (mask.data[(size - 1 - d) * size + along]) b = true;
+      if (mask.data[along * size + d]) l = true;
+      if (mask.data[along * size + (size - 1 - d)]) r = true;
+    }
+    if (t) top++;
+    if (b) bottom++;
+    if (l) left++;
+    if (r) right++;
+  }
+  return Math.min(top, bottom, left, right) / 9;
+}
+
+type CellGridMatch = { corners: [Point, Point, Point, Point]; score: number; cells: number };
+
+/** Fits a 9 by 9 grid to one cell cluster and checks it against `gridLineScore`. */
+function cornersFromComponent(
+  image: GrayImage,
+  cells: readonly CellRegion[],
+  comp: readonly number[],
+  adj: readonly number[][],
+): CellGridMatch | null {
+  const { coords, spanR, spanC } = indexCells(cells, comp, adj);
+  if (spanR < 8 || spanR > 9 || spanC < 8 || spanC > 9) return null;
+  const from: Point[] = [];
+  const to: Point[] = [];
+  for (const [idx, { r, c }] of coords) {
+    from.push({ x: c + 0.5, y: r + 0.5 });
+    to.push({ x: cells[idx]!.cx, y: cells[idx]!.cy });
+  }
+  const h = fitHomography(from, to);
+  if (!h) return null;
+  const extrapolated = spanR < 9 || spanC < 9;
+  let best: CellGridMatch | null = null;
+  for (let offR = 0; offR <= 9 - spanR; offR++) {
+    for (let offC = 0; offC <= 9 - spanC; offC++) {
+      const corners: [Point, Point, Point, Point] = [
+        applyHomography(h, { x: -offC, y: -offR }),
+        applyHomography(h, { x: 9 - offC, y: -offR }),
+        applyHomography(h, { x: 9 - offC, y: 9 - offR }),
+        applyHomography(h, { x: -offC, y: 9 - offR }),
+      ];
+      const view = warpSquare(image, corners, CELL * 9);
+      const viewMask = threshold(view, Math.round(CELL / 3));
+      const score = gridLineScore(viewMask);
+      if (score < MIN_GRID_SCORE) continue;
+      if (extrapolated && minEdgeScore(viewMask) < 0.65) continue;
+      if (!best || score > best.score) best = { corners, score, cells: comp.length };
+    }
+  }
+  return best;
+}
+
+/** Finds a grid in `ink` from its bright cell interiors rather than its outer ink border. */
+function findGridInCells(image: GrayImage, ink: Mask): CellGridMatch | null {
+  const cells = findWhiteCells(ink);
+  const adj = buildCellGraph(cells);
+  let best: CellGridMatch | null = null;
+  for (const comp of cellComponents(adj, 25).slice(0, 4)) {
+    const match = cornersFromComponent(image, cells, comp, adj);
+    if (match && (!best || match.score > best.score)) best = match;
+  }
+  return best;
+}
+
+/**
+ * Fallback when the grid's outer border touches a bezel or dark edge and
+ * merges with it into one blob. Tries the given mask first, then a gentler
+ * threshold (0.88) in case thin light-gray cell lines broke at 0.8.
+ */
+function findGridByCells(image: GrayImage, ink: Mask, retryGentler: boolean): [Point, Point, Point, Point] | null {
+  const first = findGridInCells(image, ink);
+  if (first && first.cells >= 60) return first.corners;
+  if (!retryGentler) return first?.corners ?? null;
+  const second = findGridInCells(image, threshold(image, gridThresholdRadius(image), 0.88));
+  if (!first) return second?.corners ?? null;
+  if (!second) return first.corners;
+  return second.cells > first.cells ? second.corners : first.corners;
+}
+
+/**
+ * Finds the Sudoku grid in a photo and returns its corners, or null. First
+ * checks the largest blobs of ink; if the grid's outer border touches a bezel
+ * or dark edge and merges with it, falls back to the lattice of bright cells.
+ */
+export function findGrid(image: GrayImage, mask?: Mask): [Point, Point, Point, Point] | null {
+  const ink = mask ?? threshold(image, gridThresholdRadius(image));
+  return findGridByBlob(image, ink) ?? findGridByCells(image, ink, mask === undefined);
 }
 
 /**
